@@ -1,3 +1,6 @@
+// server/public-share-page.ts
+import { createHash } from "node:crypto";
+
 // src/lib/iconPaths.ts
 var ICON_PATHS = {
   dashboard: ["M3 3h7v7H3z", "M14 3h7v11h-7z", "M3 14h7v7H3z", "M14 18h7v3h-7z"],
@@ -922,9 +925,34 @@ function renderShareCardSvg(kind = "folder") {
   const label = kind === "folder" ? "Shared folder" : "Shared file";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${label}"><rect width="1200" height="630" rx="36" fill="#f7f8fb"/><rect x="64" y="64" width="1072" height="502" rx="28" fill="#ffffff" stroke="#dfe5ee" stroke-width="3"/><circle cx="188" cy="190" r="72" fill="#e7f7f5"/><g transform="translate(148 150) scale(3.33)" fill="none" stroke="#087f78" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</g><text x="300" y="190" font-family="Inter,Arial,sans-serif" font-size="28" font-weight="600" fill="#68758a">VAULT</text><text x="300" y="250" font-family="Inter,Arial,sans-serif" font-size="50" font-weight="700" fill="#172033">${label}</text><text x="300" y="310" font-family="Inter,Arial,sans-serif" font-size="25" fill="#68758a">View and download securely</text><rect x="300" y="388" width="248" height="56" rx="28" fill="#087f78"/><text x="424" y="425" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-size="22" font-weight="600" fill="#ffffff">Open in Vault</text></svg>`;
 }
+var openShareScript = 'location.replace(document.getElementById("open-share").href)';
+var previewScriptHash = createHash("sha256").update(openShareScript).digest("base64");
 function renderPublicSharePreview(options) {
   const title = `${options.title} \xB7 Vault`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><meta name="description" content="${escapeHtml(options.description)}"><link rel="canonical" href="${escapeHtml(options.canonicalUrl)}"><meta property="og:type" content="website"><meta property="og:site_name" content="Vault"><meta property="og:title" content="${escapeHtml(options.title)}"><meta property="og:description" content="${escapeHtml(options.description)}"><meta property="og:url" content="${escapeHtml(options.canonicalUrl)}"><meta property="og:image" content="${escapeHtml(options.imageUrl)}"><meta property="og:image:alt" content="${escapeHtml(options.kind === "folder" ? "Shared folder" : "Shared file")}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escapeHtml(options.title)}"><meta name="twitter:description" content="${escapeHtml(options.description)}"><meta name="twitter:image" content="${escapeHtml(options.imageUrl)}"><meta http-equiv="refresh" content="0;url=${escapeHtml(options.openUrl)}"></head><body class="public-share"><main><section class="public-error"><div class="hero-icon">${publicIcon(options.kind, 44)}</div><h1>${escapeHtml(options.title)}</h1><p>${escapeHtml(options.description)}</p><a class="public-button" href="${escapeHtml(options.openUrl)}">Open shared item</a></section></main></body></html>`;
+  return `<!doctype html>
+<html lang="en"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)}</title>
+  <meta name="description" content="${escapeHtml(options.description)}">
+  <link rel="canonical" href="${escapeHtml(options.canonicalUrl)}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Vault">
+  <meta property="og:title" content="${escapeHtml(options.title)}">
+  <meta property="og:description" content="${escapeHtml(options.description)}">
+  <meta property="og:url" content="${escapeHtml(options.canonicalUrl)}">
+  <meta property="og:image" content="${escapeHtml(options.imageUrl)}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Shared ${options.kind}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="${escapeHtml(options.imageUrl)}">
+</head><body><main>
+  ${publicIcon(options.kind, 44)}
+  <h1>${escapeHtml(options.title)}</h1>
+  <p>${escapeHtml(options.description)}</p>
+  <a id="open-share" href="${escapeHtml(options.openUrl)}">Open shared item</a>
+</main><script>${openShareScript}</script></body></html>`;
 }
 function renderPublicShell(title, content) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)} \xB7 Vault</title><style>:root{--accent:${ACCENTS.indigo.light};--font:${FONTS.inter.family}}${publicShareStyle}</style></head><body class="public-share"><header class="topbar"><a class="brand" href="/"><span>\u25C6</span>Vault</a><span class="pill">Shared with you</span></header><main>${content}</main></body></html>`;
@@ -1179,7 +1207,7 @@ async function deletePinsForBucket(bucket) {
 }
 
 // server/auth.ts
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID, createHash as createHash2 } from "node:crypto";
 
 // server/bucket-store.ts
 var indexes;
@@ -1405,7 +1433,7 @@ authRouter.post("/login", authRateLimiter, async (req, res) => {
 authRouter.post("/logout", async (req, res) => {
   const session = req.cookies?.[SESSION_COOKIE];
   try {
-    if (typeof session === "string") await mongoBucketStore.deleteSession(createHash("sha256").update(session).digest("hex"));
+    if (typeof session === "string") await mongoBucketStore.deleteSession(createHash2("sha256").update(session).digest("hex"));
   } finally {
     res.clearCookie(SESSION_COOKIE, { path: "/" });
   }
@@ -1772,7 +1800,7 @@ function fileKind(name) {
 }
 
 // server/bucket-protection.ts
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import bcrypt3 from "bcryptjs";
 
 // src/lib/bucketProtection.ts
@@ -1801,7 +1829,7 @@ var BucketAccessError = class extends Error {
 function bucketSession(req) {
   const cookie = req.cookies?.vault_session;
   if (typeof cookie !== "string" || !cookie) throw new BucketAccessError(401, "Unauthorized");
-  return createHash2("sha256").update(cookie).digest("hex");
+  return createHash3("sha256").update(cookie).digest("hex");
 }
 function bucketUser(req) {
   const user = req.user;
@@ -1939,11 +1967,11 @@ async function publicPreviewData(s3, share, key2, req, res) {
 }
 
 // server/share-token.ts
-import { createCipheriv, createDecipheriv, createHash as createHash3, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash4, randomBytes } from "node:crypto";
 function encryptionKey() {
   const secret = process.env.SHARE_TOKEN_SECRET || process.env.JWT_SECRET;
   if (!secret && process.env.NODE_ENV === "production") throw new Error("SHARE_TOKEN_SECRET or JWT_SECRET is required");
-  return createHash3("sha256").update("vault:share-token:v1:").update(secret || "dev-insecure-secret-change-me").digest();
+  return createHash4("sha256").update("vault:share-token:v1:").update(secret || "dev-insecure-secret-change-me").digest();
 }
 function encryptShareToken(token) {
   const iv = randomBytes(12);
@@ -1964,7 +1992,7 @@ function recoverShareToken(encrypted) {
 }
 
 // server/shares.ts
-import { createHash as createHash4, randomBytes as randomBytes2, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash5, randomBytes as randomBytes2, randomUUID as randomUUID3 } from "node:crypto";
 import express3 from "express";
 import { HeadObjectCommand as HeadObjectCommand2, ListObjectsV2Command, GetObjectCommand as GetObjectCommand3 } from "@aws-sdk/client-s3";
 import { getSignedUrl as getSignedUrl2 } from "@aws-sdk/s3-request-presigner";
@@ -2011,7 +2039,7 @@ async function addFolderDates(s3, bucket, entries) {
   };
   await Promise.all(Array.from({ length: Math.min(8, folders.length) }, worker));
 }
-var hash = (token) => createHash4("sha256").update(token).digest("hex");
+var hash = (token) => createHash5("sha256").update(token).digest("hex");
 var asyncRoute = (fn) => (req, res, next) => {
   void fn(req, res).catch(next);
 };
@@ -2132,21 +2160,25 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
     }
     if (req.query.view !== "1") {
       const canonicalPath = `/share/${token}`;
-      const openUrl = `/share#${new URLSearchParams({ token, key: requested })}`;
-      const wantsHtml = typeof req.headers.accept === "string" && req.headers.accept.includes("text/html");
-      if (wantsHtml) {
-        const profile2 = await getSharer(share.ownerId);
-        const sharer2 = profile2?.name?.trim() || share.sharerName || profile2?.email.split("@")[0] || "A Vault member";
-        const title = requested.split("/").filter(Boolean).pop() || (share.folder ? "Shared folder" : "Shared file");
-        const kind = share.folder ? "folder" : "file";
-        const origin = `${req.protocol}://${req.get("host")}`;
-        const canonicalUrl = `${origin}${canonicalPath}`;
-        const imageUrl = `${origin}/share-card.svg?kind=${kind}`;
-        const description = `${share.folder ? "Shared folder" : "Shared file"} by ${sharer2} \xB7 View and download access`;
-        res.type("html").send(renderPublicSharePreview({ title, description, canonicalUrl, openUrl, kind, imageUrl }));
-        return;
-      }
-      res.redirect(303, openUrl);
+      const params = new URLSearchParams({ token, key: requested });
+      if (typeof req.query.cursor === "string") params.set("cursor", req.query.cursor);
+      const kind = requested.endsWith("/") ? "folder" : "file";
+      if (share.folder && kind === "file") params.set("preview", "1");
+      const profile2 = await getSharer(share.ownerId);
+      const sharer2 = profile2?.name?.trim() || share.sharerName || profile2?.email.split("@")[0] || "A Vault member";
+      const title = requested.split("/").filter(Boolean).pop() || `Shared ${kind}`;
+      const origin = `${req.protocol}://${req.get("host")}`;
+      const canonicalUrl = new URL(canonicalPath, origin);
+      if (requested !== share.key) canonicalUrl.searchParams.set("key", requested);
+      res.set("Content-Security-Policy", `default-src 'none'; script-src 'sha256-${previewScriptHash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+      res.type("html").send(renderPublicSharePreview({
+        title,
+        kind,
+        canonicalUrl: canonicalUrl.href,
+        openUrl: `/share#${params}`,
+        imageUrl: `${origin}/vault-share-${kind}.png`,
+        description: `Shared ${kind} by ${sharer2} \xB7 View and download access`
+      }));
       return;
     }
     if (share.folder && !requested.endsWith("/")) requested = requested.slice(0, requested.lastIndexOf("/") + 1);
@@ -2284,7 +2316,7 @@ async function scratchpadRoute(s3, req, res) {
 }
 
 // server/uploads.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import express4 from "express";
 import jwt2 from "jsonwebtoken";
 import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, ListPartsCommand, UploadPartCommand } from "@aws-sdk/client-s3";
@@ -2302,7 +2334,7 @@ var audience = "vault:multipart:v1";
 function ticketSecret() {
   const secret = process.env.JWT_SECRET;
   if (!secret && process.env.NODE_ENV === "production") throw Error("JWT_SECRET must be set in production");
-  return createHash5("sha256").update(audience).update(secret || "dev-insecure-secret-change-me").digest();
+  return createHash6("sha256").update(audience).update(secret || "dev-insecure-secret-change-me").digest();
 }
 function readTicket(req) {
   try {
@@ -3490,7 +3522,7 @@ app.use((_req, res, next) => {
 app.get("/healthz", (_req, res) => {
   res.json({ status: "ok", uptime: process.uptime() });
 });
-app.use("/api", async (_req, _res, next) => {
+app.use(["/api", "/share/:token"], async (_req, _res, next) => {
   try {
     await connectDB();
     await seedAdmin();

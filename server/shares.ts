@@ -5,7 +5,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { S3Client, HeadObjectCommand, ListObjectsV2Command, GetObjectCommand, type ListObjectsV2CommandOutput } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { getDatabase, getUserById } from './db.ts'
-import { renderPublicError, renderPublicSharePreview, type SharedEntry } from './public-share-page.ts'
+import { previewScriptHash, renderPublicError, renderPublicSharePreview, type SharedEntry } from './public-share-page.ts'
 import { BucketProtection, BucketAccessError, bucketUser } from './bucket-protection.ts'
 import { PRIVATE_BUCKET_PREFIX } from '../src/lib/bucketProtection.ts'
 import { normalizeAvatar } from '../src/lib/avatars.ts'
@@ -177,21 +177,22 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
     }
     if (req.query.view !== '1') {
       const canonicalPath = `/share/${token}`
-      const openUrl = `/share#${new URLSearchParams({ token, key: requested })}`
-      const wantsHtml = typeof req.headers.accept === 'string' && req.headers.accept.includes('text/html')
-      if (wantsHtml) {
-        const profile = await getSharer(share.ownerId)
-        const sharer = profile?.name?.trim() || share.sharerName || profile?.email.split('@')[0] || 'A Vault member'
-        const title = requested.split('/').filter(Boolean).pop() || (share.folder ? 'Shared folder' : 'Shared file')
-        const kind = share.folder ? 'folder' : 'file'
-        const origin = `${req.protocol}://${req.get('host')}`
-        const canonicalUrl = `${origin}${canonicalPath}`
-        const imageUrl = `${origin}/share-card.svg?kind=${kind}`
-        const description = `${share.folder ? 'Shared folder' : 'Shared file'} by ${sharer} · View and download access`
-        res.type('html').send(renderPublicSharePreview({ title, description, canonicalUrl, openUrl, kind, imageUrl }))
-        return
-      }
-      res.redirect(303, openUrl)
+      const params = new URLSearchParams({ token, key: requested })
+      if (typeof req.query.cursor === 'string') params.set('cursor', req.query.cursor)
+      const kind = requested.endsWith('/') ? 'folder' : 'file'
+      if (share.folder && kind === 'file') params.set('preview', '1')
+      const profile = await getSharer(share.ownerId)
+      const sharer = profile?.name?.trim() || share.sharerName || profile?.email.split('@')[0] || 'A Vault member'
+      const title = requested.split('/').filter(Boolean).pop() || `Shared ${kind}`
+      const origin = `${req.protocol}://${req.get('host')}`
+      const canonicalUrl = new URL(canonicalPath, origin)
+      if (requested !== share.key) canonicalUrl.searchParams.set('key', requested)
+      res.set('Content-Security-Policy', `default-src 'none'; script-src 'sha256-${previewScriptHash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
+      res.type('html').send(renderPublicSharePreview({
+        title, kind, canonicalUrl: canonicalUrl.href, openUrl: `/share#${params}`,
+        imageUrl: `${origin}/vault-share-${kind}.png`,
+        description: `Shared ${kind} by ${sharer} · View and download access`,
+      }))
       return
     }
     // Deep preview links still load their containing folder as the background.

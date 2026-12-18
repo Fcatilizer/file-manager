@@ -51,7 +51,7 @@ app.get('/healthz', (_req: Request, res: Response) => {
 // ─── Database connection middleware for all API routes ───────
 // In serverless environments (Vercel), requests run without an explicit start() loop.
 // This guarantees the MongoDB connection and admin seed are initialized lazily.
-app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+app.use(['/api', '/share/:token'], async (_req: Request, _res: Response, next: NextFunction) => {
   try {
     await connectDB()
     await seedAdmin()

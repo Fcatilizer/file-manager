@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream'
+import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { after, beforeEach, mock, test } from 'node:test'
 import { once } from 'node:events'
@@ -32,6 +33,8 @@ const stub = mock.method(S3Client.prototype, 'send', async (command: any) => {
 const s3 = new S3Client({region:'us-east-1',endpoint:'http://localhost:9000',forcePathStyle:true,credentials:{accessKeyId:'test',secretAccessKey:'test'}})
 const routes = createShareRouters(s3, new BucketProtection(buckets), store)
 const app = express(); app.use(cookieParser()); app.use('/api/public', routes.publicRouter)
+app.use('/share', routes.publicRouter)
+app.use(express.static(resolve('public')))
 app.use('/api/shares', (req: AuthedRequest,res,next) => {
   const id=req.headers['x-user'] as string
   if(!id) {res.sendStatus(401);return}
@@ -50,21 +53,34 @@ test('creates opaque random links, stores no plaintext tokens, and opens without
  assert.match(a.path,/^\/api\/public\/[A-Za-z0-9_-]{43}$/);assert.notEqual(a.path,b.path)
  assert.match(a.canonicalPath,/^\/share\/[A-Za-z0-9_-]{43}$/)
  assert.ok(!JSON.stringify([...records.values()]).includes(a.path.split('/').pop()))
- const entry=await request(a.path,'GET',undefined,'');assert.equal(entry.status,303)
- assert.match(entry.headers.get('location')!,/^\/share#token=/)
+ const entry=await request(a.path,'GET',undefined,'');assert.equal(entry.status,200)
+ assert.match(await entry.text(),/id="open-share" href="\/share#token=/)
  const res=await request(a.path+'?view=1','GET',undefined,'');assert.equal(res.status,200)
  assert.equal(res.headers.get('Referrer-Policy'),'no-referrer');assert.equal((await res.json()).entries[0].name,'a.jpg')
  assert.equal((await request('/api/shares','POST',{},'')).status,401)
 })
 test('HTML share requests expose contextual folder/file metadata to link unfurlers',async()=>{
  const folder=await create({key:'Vibrant Gujarat Regional Conference/',folder:true})
- const response=await fetch(base+folder.path,{headers:{Accept:'text/html'}})
- assert.equal(response.status,200)
- const html=await response.text()
- assert.match(html,/property="og:title" content="Vibrant Gujarat Regional Conference"/)
- assert.match(html,/property="og:description" content="Shared folder by owner · View and download access"/)
- assert.match(html,/property="og:image" content="http:\/\/127\.0\.0\.1:[0-9]+\/share-card\.svg\?kind=folder"/)
- assert.match(html,/http-equiv="refresh"/)
+ const file = await create()
+ for (const [share, kind, name] of [[folder, 'folder', 'Vibrant Gujarat Regional Conference'], [file, 'file', 'a.jpg']] as const) {
+   for (const path of [share.path, share.canonicalPath]) {
+     for (const accept of ['*/*', 'text/html']) {
+       const response = await fetch(base + path, { headers: { Accept: accept }, redirect: 'manual' })
+       assert.equal(response.status, 200)
+       const html = await response.text()
+       assert.ok(html.includes(`property="og:title" content="${name}"`))
+       assert.ok(html.includes(`property="og:description" content="Shared ${kind} by owner · View and download access"`))
+       assert.doesNotMatch(html, /http-equiv="refresh"/i)
+       const imageUrl = html.match(/property="og:image" content="([^"]+)"/)?.[1]
+       assert.equal(imageUrl, `${base}/vault-share-${kind}.png`)
+       const image = await fetch(imageUrl!)
+       assert.equal(image.headers.get('content-type'), 'image/png')
+       const bytes = Buffer.from(await image.arrayBuffer())
+       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+       assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [1200, 630])
+     }
+   }
+ }
 })
 test('supports presets, custom duration and permanent links; rejects invalid expiry',async()=>{
  for(const [duration,hours] of [['1h',1],['6h',6],['24h',24],['custom',2.5]] as const){const s=await create({duration,customHours:2.5});assert.ok(Math.abs(new Date(s.expiresAt).getTime()-Date.now()-hours*3600000)<2000)}
