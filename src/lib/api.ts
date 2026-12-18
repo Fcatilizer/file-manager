@@ -260,7 +260,7 @@ export async function updateAccount(updates: { name?: string; avatar?: string; p
   return data.user
 }
 
-export interface PublicShare { path?: string; id: string; createdAt: string; expiresAt: string | null }
+export interface PublicShare { path?: string; canonicalPath?: string; id: string; createdAt: string; expiresAt: string | null }
 export function createShare(bucket: string, key: string, folder: boolean, duration: string, customHours: number) {
   return request<PublicShare & { path: string }>('/api/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bucket, key, folder, duration, customHours }) })
 }

@@ -48,12 +48,23 @@ after(async()=>{stub.mock.restore();await new Promise<void>(resolve=>server.clos
 test('creates opaque random links, stores no plaintext tokens, and opens without login',async()=>{
  const a=await create(),b=await create()
  assert.match(a.path,/^\/api\/public\/[A-Za-z0-9_-]{43}$/);assert.notEqual(a.path,b.path)
+ assert.match(a.canonicalPath,/^\/share\/[A-Za-z0-9_-]{43}$/)
  assert.ok(!JSON.stringify([...records.values()]).includes(a.path.split('/').pop()))
  const entry=await request(a.path,'GET',undefined,'');assert.equal(entry.status,303)
  assert.match(entry.headers.get('location')!,/^\/share#token=/)
  const res=await request(a.path+'?view=1','GET',undefined,'');assert.equal(res.status,200)
  assert.equal(res.headers.get('Referrer-Policy'),'no-referrer');assert.equal((await res.json()).entries[0].name,'a.jpg')
  assert.equal((await request('/api/shares','POST',{},'')).status,401)
+})
+test('HTML share requests expose contextual folder/file metadata to link unfurlers',async()=>{
+ const folder=await create({key:'Vibrant Gujarat Regional Conference/',folder:true})
+ const response=await fetch(base+folder.path,{headers:{Accept:'text/html'}})
+ assert.equal(response.status,200)
+ const html=await response.text()
+ assert.match(html,/property="og:title" content="Vibrant Gujarat Regional Conference"/)
+ assert.match(html,/property="og:description" content="Shared folder by owner · View and download access"/)
+ assert.match(html,/property="og:image" content="http:\/\/127\.0\.0\.1:[0-9]+\/share-card\.svg\?kind=folder"/)
+ assert.match(html,/http-equiv="refresh"/)
 })
 test('supports presets, custom duration and permanent links; rejects invalid expiry',async()=>{
  for(const [duration,hours] of [['1h',1],['6h',6],['24h',24],['custom',2.5]] as const){const s=await create({duration,customHours:2.5});assert.ok(Math.abs(new Date(s.expiresAt).getTime()-Date.now()-hours*3600000)<2000)}

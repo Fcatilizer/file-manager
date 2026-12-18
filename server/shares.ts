@@ -5,7 +5,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { S3Client, HeadObjectCommand, ListObjectsV2Command, GetObjectCommand, type ListObjectsV2CommandOutput } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { getDatabase, getUserById } from './db.ts'
-import { renderPublicError, type SharedEntry } from './public-share-page.ts'
+import { renderPublicError, renderPublicSharePreview, type SharedEntry } from './public-share-page.ts'
 import { BucketProtection, BucketAccessError, bucketUser } from './bucket-protection.ts'
 import { PRIVATE_BUCKET_PREFIX } from '../src/lib/bucketProtection.ts'
 import { normalizeAvatar } from '../src/lib/avatars.ts'
@@ -72,7 +72,13 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) => (req:
 const safeKey = (key: string) => !key.split('/').some((part) => part === '.' || part === '..') && ![...key].some((char) => char.charCodeAt(0) < 32 || char === '\\')
 const summary = (share: ShareRecord) => {
   const token = recoverShareToken(share.encryptedToken)
-  return { id: share._id, expiresAt: share.expiresAt, createdAt: share.createdAt, path: token && hash(token) === share.tokenHash ? `/api/public/${token}` : undefined }
+  return {
+    id: share._id,
+    expiresAt: share.expiresAt,
+    createdAt: share.createdAt,
+    path: token && hash(token) === share.tokenHash ? `/api/public/${token}` : undefined,
+    canonicalPath: token && hash(token) === share.tokenHash ? `/share/${token}` : undefined,
+  }
 }
 
 export function createShareRouters(s3: S3Client, protection = new BucketProtection(), store: ShareStore = mongoShareStore, getSharer = getUserById) {
@@ -96,7 +102,7 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
     const record: ShareRecord = { _id: randomUUID(), tokenHash: hash(token), encryptedToken: encryptShareToken(token), ownerId: bucketUser(req).id, sharerName, sharerAvatar, bucket, key, folder,
       privateOwner: metadata?.ownerId, expiresAt: duration === 'permanent' ? null : new Date(Date.now() + hours * 3600000), createdAt: new Date(), revoked: false }
     await store.insert(record)
-    res.status(201).json({ ...summary(record), path: `/api/public/${token}` })
+    res.status(201).json({ ...summary(record), path: `/api/public/${token}`, canonicalPath: `/share/${token}` })
   }))
   management.get('/', asyncRoute(async (req, res) => {
     const { bucket, key } = req.query
@@ -170,7 +176,22 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
       return
     }
     if (req.query.view !== '1') {
-      res.redirect(303, `/share#${new URLSearchParams({ token, key: requested })}`)
+      const canonicalPath = `/share/${token}`
+      const openUrl = `/share#${new URLSearchParams({ token, key: requested })}`
+      const wantsHtml = typeof req.headers.accept === 'string' && req.headers.accept.includes('text/html')
+      if (wantsHtml) {
+        const profile = await getSharer(share.ownerId)
+        const sharer = profile?.name?.trim() || share.sharerName || profile?.email.split('@')[0] || 'A Vault member'
+        const title = requested.split('/').filter(Boolean).pop() || (share.folder ? 'Shared folder' : 'Shared file')
+        const kind = share.folder ? 'folder' : 'file'
+        const origin = `${req.protocol}://${req.get('host')}`
+        const canonicalUrl = `${origin}${canonicalPath}`
+        const imageUrl = `${origin}/share-card.svg?kind=${kind}`
+        const description = `${share.folder ? 'Shared folder' : 'Shared file'} by ${sharer} · View and download access`
+        res.type('html').send(renderPublicSharePreview({ title, description, canonicalUrl, openUrl, kind, imageUrl }))
+        return
+      }
+      res.redirect(303, openUrl)
       return
     }
     // Deep preview links still load their containing folder as the background.

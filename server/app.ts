@@ -1,5 +1,5 @@
 import { notFound } from './not-found.ts'
-import { renderPublicError } from './public-share-page.ts'
+import { renderPublicError, renderShareCardSvg } from './public-share-page.ts'
 import express from 'express'
 import type { Request, Response, NextFunction } from 'express'
 import cookieParser from 'cookie-parser'
@@ -70,7 +70,19 @@ app.use('/api/system', createSystemRouter())
 
 const shares = createShareRouters(createStorageClient())
 app.use('/api/public', shares.publicRouter)
+// Canonical share URLs are crawler-friendly. Keep /share itself available to
+// the SPA for legacy hash links, while letting /share/:token use the same
+// authorization and metadata handling as /api/public/:token.
+app.use('/share', (req, res, next) => {
+  if (req.path === '/' || req.path === '') return next()
+  return shares.publicRouter(req, res, next)
+})
 app.use('/api/shares', requireAuth, shares.management)
+
+app.get('/share-card.svg', (req, res) => {
+  const kind = req.query.kind === 'file' ? 'file' : 'folder'
+  res.set({ 'Cache-Control': 'public, max-age=86400', 'Content-Security-Policy': "default-src 'none'" }).type('image/svg+xml').send(renderShareCardSvg(kind))
+})
 
 // ─── Protected file API ──────────────────────────────────────
 app.use('/api', createS3Router(undefined, requireAuth))

@@ -916,6 +916,16 @@ var publicShareStyle = `
 // server/public-share-page.ts
 var escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var publicIcon = (name, size = 18, color = "currentColor") => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${(ICON_PATHS[name] || ICON_PATHS.file).map((path) => `<path d="${path}"/>`).join("")}</svg>`;
+var cardIcon = (kind) => kind === "folder" ? ICON_PATHS.folder : ICON_PATHS.file;
+function renderShareCardSvg(kind = "folder") {
+  const paths = cardIcon(kind).map((path) => `<path d="${path}"/>`).join("");
+  const label = kind === "folder" ? "Shared folder" : "Shared file";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${label}"><rect width="1200" height="630" rx="36" fill="#f7f8fb"/><rect x="64" y="64" width="1072" height="502" rx="28" fill="#ffffff" stroke="#dfe5ee" stroke-width="3"/><circle cx="188" cy="190" r="72" fill="#e7f7f5"/><g transform="translate(148 150) scale(3.33)" fill="none" stroke="#087f78" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</g><text x="300" y="190" font-family="Inter,Arial,sans-serif" font-size="28" font-weight="600" fill="#68758a">VAULT</text><text x="300" y="250" font-family="Inter,Arial,sans-serif" font-size="50" font-weight="700" fill="#172033">${label}</text><text x="300" y="310" font-family="Inter,Arial,sans-serif" font-size="25" fill="#68758a">View and download securely</text><rect x="300" y="388" width="248" height="56" rx="28" fill="#087f78"/><text x="424" y="425" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-size="22" font-weight="600" fill="#ffffff">Open in Vault</text></svg>`;
+}
+function renderPublicSharePreview(options) {
+  const title = `${options.title} \xB7 Vault`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><meta name="description" content="${escapeHtml(options.description)}"><link rel="canonical" href="${escapeHtml(options.canonicalUrl)}"><meta property="og:type" content="website"><meta property="og:site_name" content="Vault"><meta property="og:title" content="${escapeHtml(options.title)}"><meta property="og:description" content="${escapeHtml(options.description)}"><meta property="og:url" content="${escapeHtml(options.canonicalUrl)}"><meta property="og:image" content="${escapeHtml(options.imageUrl)}"><meta property="og:image:alt" content="${escapeHtml(options.kind === "folder" ? "Shared folder" : "Shared file")}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escapeHtml(options.title)}"><meta name="twitter:description" content="${escapeHtml(options.description)}"><meta name="twitter:image" content="${escapeHtml(options.imageUrl)}"><meta http-equiv="refresh" content="0;url=${escapeHtml(options.openUrl)}"></head><body class="public-share"><main><section class="public-error"><div class="hero-icon">${publicIcon(options.kind, 44)}</div><h1>${escapeHtml(options.title)}</h1><p>${escapeHtml(options.description)}</p><a class="public-button" href="${escapeHtml(options.openUrl)}">Open shared item</a></section></main></body></html>`;
+}
 function renderPublicShell(title, content) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)} \xB7 Vault</title><style>:root{--accent:${ACCENTS.indigo.light};--font:${FONTS.inter.family}}${publicShareStyle}</style></head><body class="public-share"><header class="topbar"><a class="brand" href="/"><span>\u25C6</span>Vault</a><span class="pill">Shared with you</span></header><main>${content}</main></body></html>`;
 }
@@ -2008,7 +2018,13 @@ var asyncRoute = (fn) => (req, res, next) => {
 var safeKey = (key2) => !key2.split("/").some((part) => part === "." || part === "..") && ![...key2].some((char) => char.charCodeAt(0) < 32 || char === "\\");
 var summary = (share) => {
   const token = recoverShareToken(share.encryptedToken);
-  return { id: share._id, expiresAt: share.expiresAt, createdAt: share.createdAt, path: token && hash(token) === share.tokenHash ? `/api/public/${token}` : void 0 };
+  return {
+    id: share._id,
+    expiresAt: share.expiresAt,
+    createdAt: share.createdAt,
+    path: token && hash(token) === share.tokenHash ? `/api/public/${token}` : void 0,
+    canonicalPath: token && hash(token) === share.tokenHash ? `/share/${token}` : void 0
+  };
 };
 function createShareRouters(s3, protection = new BucketProtection(), store = mongoShareStore, getSharer = getUserById) {
   const management = express3.Router();
@@ -2047,7 +2063,7 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
       revoked: false
     };
     await store.insert(record2);
-    res.status(201).json({ ...summary(record2), path: `/api/public/${token}` });
+    res.status(201).json({ ...summary(record2), path: `/api/public/${token}`, canonicalPath: `/share/${token}` });
   }));
   management.get("/", asyncRoute(async (req, res) => {
     const { bucket, key: key2 } = req.query;
@@ -2115,7 +2131,22 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
       return;
     }
     if (req.query.view !== "1") {
-      res.redirect(303, `/share#${new URLSearchParams({ token, key: requested })}`);
+      const canonicalPath = `/share/${token}`;
+      const openUrl = `/share#${new URLSearchParams({ token, key: requested })}`;
+      const wantsHtml = typeof req.headers.accept === "string" && req.headers.accept.includes("text/html");
+      if (wantsHtml) {
+        const profile2 = await getSharer(share.ownerId);
+        const sharer2 = profile2?.name?.trim() || share.sharerName || profile2?.email.split("@")[0] || "A Vault member";
+        const title = requested.split("/").filter(Boolean).pop() || (share.folder ? "Shared folder" : "Shared file");
+        const kind = share.folder ? "folder" : "file";
+        const origin = `${req.protocol}://${req.get("host")}`;
+        const canonicalUrl = `${origin}${canonicalPath}`;
+        const imageUrl = `${origin}/share-card.svg?kind=${kind}`;
+        const description = `${share.folder ? "Shared folder" : "Shared file"} by ${sharer2} \xB7 View and download access`;
+        res.type("html").send(renderPublicSharePreview({ title, description, canonicalUrl, openUrl, kind, imageUrl }));
+        return;
+      }
+      res.redirect(303, openUrl);
       return;
     }
     if (share.folder && !requested.endsWith("/")) requested = requested.slice(0, requested.lastIndexOf("/") + 1);
@@ -3473,7 +3504,15 @@ app.use("/api/users", requireAuth, requireAdmin, express6.json(), usersRouter);
 app.use("/api/system", createSystemRouter());
 var shares = createShareRouters(createStorageClient());
 app.use("/api/public", shares.publicRouter);
+app.use("/share", (req, res, next) => {
+  if (req.path === "/" || req.path === "") return next();
+  return shares.publicRouter(req, res, next);
+});
 app.use("/api/shares", requireAuth, shares.management);
+app.get("/share-card.svg", (req, res) => {
+  const kind = req.query.kind === "file" ? "file" : "folder";
+  res.set({ "Cache-Control": "public, max-age=86400", "Content-Security-Policy": "default-src 'none'" }).type("image/svg+xml").send(renderShareCardSvg(kind));
+});
 app.use("/api", createS3Router(void 0, requireAuth));
 app.use("/api", notFound);
 app.use((err, req, res, next) => {

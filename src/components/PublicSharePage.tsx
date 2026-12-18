@@ -22,7 +22,14 @@ const size = (bytes: number) => {
 
 /** One mounted public browser; previews only change local state. */
 export default function PublicSharePage() {
-  const initial = useMemo(() => new URLSearchParams(location.hash.slice(1)), [])
+  const initial = useMemo(() => {
+    const params = new URLSearchParams(location.hash.slice(1))
+    const query = new URLSearchParams(location.search)
+    const pathToken = location.pathname.match(/^\/share\/([A-Za-z0-9_-]{43})$/)?.[1]
+    if (!params.get('token')) params.set('token', pathToken || query.get('token') || '')
+    for (const name of ['key', 'cursor', 'preview']) if (!params.get(name) && query.get(name)) params.set(name, query.get(name)!)
+    return params
+  }, [])
   const token = initial.get('token') || ''
   const base = `/api/public/${encodeURIComponent(token)}`
   const [navigation, setNavigation] = useState({ key: initial.get('key') || '', cursor: initial.get('cursor') || '' })
@@ -82,6 +89,17 @@ export default function PublicSharePage() {
     return () => controller.abort()
   }, [base, navigation, initial, refreshKey])
 
+  // Replace legacy hash/query links with a copyable canonical URL. The server
+  // can attach rich metadata to /share/:token, while old links still open.
+  useEffect(() => {
+    if (!token || location.pathname === `/share/${encodeURIComponent(token)}` || location.pathname === '/shared-preview') return
+    const params = new URLSearchParams()
+    if (navigation.key) params.set('key', navigation.key)
+    if (navigation.cursor) params.set('cursor', navigation.cursor)
+    const query = params.toString()
+    history.replaceState(null, '', `/share/${encodeURIComponent(token)}${query ? `?${query}` : ''}`)
+  }, [token, navigation.key, navigation.cursor])
+
   useEffect(() => {
     if (!view?.expiresAt) return
     const expiry = new Date(view.expiresAt).getTime()
@@ -91,12 +109,15 @@ export default function PublicSharePage() {
 
   const navigate = useCallback((key: string, cursor = '') => {
     setLoading(true); setNavigation({ key, cursor }); setPreview(null); setDetailsItem(null)
-    history.pushState(null, '', `/share#${new URLSearchParams({ token, key, ...(cursor ? { cursor } : {}) })}`)
+    const params = new URLSearchParams({ key, ...(cursor ? { cursor } : {}) })
+    history.pushState(null, '', `/share/${encodeURIComponent(token)}?${params}`)
   }, [token])
   useEffect(() => {
     const back = () => {
-      const params = new URLSearchParams(location.hash.slice(1))
-      setLoading(true); setPreview(null); setDetailsItem(null); setNavigation({ key: params.get('key') || '', cursor: params.get('cursor') || '' })
+      const hash = new URLSearchParams(location.hash.slice(1))
+      const query = new URLSearchParams(location.search)
+      const params = { key: hash.get('key') || query.get('key') || '', cursor: hash.get('cursor') || query.get('cursor') || '' }
+      setLoading(true); setPreview(null); setDetailsItem(null); setNavigation(params)
     }
     addEventListener('popstate', back)
     return () => removeEventListener('popstate', back)

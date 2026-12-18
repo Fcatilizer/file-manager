@@ -63,7 +63,7 @@ export default function ShareDialog({ bucket, item, isPrivate, onClose }: Props)
     try {
       const share = await createShare(bucket, item.key, item.isFolder, duration, Number(hours))
       setShares((current) => [share, ...current])
-      setUrl(new URL(share.path, window.location.origin).href)
+      setUrl(new URL(share.canonicalPath || share.path, window.location.origin).href)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create link')
     } finally {
@@ -222,7 +222,8 @@ export default function ShareDialog({ bucket, item, isPrivate, onClose }: Props)
             </div>
             <ul className="share-dialog__list">
               {shares.map((share) => {
-                const shareUrl = share.path ? new URL(share.path, window.location.origin).href : null
+                const sharePath = share.canonicalPath || share.path
+                const shareUrl = sharePath ? new URL(sharePath, window.location.origin).href : null
                 return (
                   <li key={share.id} className="share-dialog__item">
                     <div className="share-dialog__item-info">
