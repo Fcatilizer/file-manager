@@ -34,9 +34,15 @@ export async function sendZip(s3: S3Client, target: ZipTarget, size: number, nam
   const abort = new AbortController()
   res.once('close', () => abort.abort())
   try {
-    const result = await s3.send(new GetObjectCommand({
+    const read = () => s3.send(new GetObjectCommand({
       ...target, Range: range ? 'bytes=' + range.start + '-' + range.end : undefined,
     }), { abortSignal: abort.signal })
+    // A proxy can reject the first signed range on a cache miss. Retry only
+    // before streaming, with identical credentials, object and byte range.
+    const result = await read().catch(error => {
+      if (!range || abort.signal.aborted || error?.name !== 'SignatureDoesNotMatch') throw error
+      return read()
+    })
     const stream = result.Body as Readable
     if (!stream || result.ContentLength !== length || (slice && result.ContentRange !== slice)) {
       stream?.destroy()

@@ -31,12 +31,13 @@ test('server ZIP64 preserves the selected root, nested duplicate basenames, empt
         return { Contents: [{ Key: source.key + 'Day 2/ગુજરાત/photo.jpg', Size: 0, ETag: '"b"' }] }
       case 'CreateMultipartUploadCommand':
         assert.equal(input.Bucket, target.Bucket)
+        assert.equal(input.CacheControl, 'private, no-store, no-transform')
         return { UploadId: 'upload' }
       case 'GetObjectCommand': {
         assert.equal(input.Bucket, source.bucket)
         const first = input.Key.includes('Day 1')
-        assert.equal(input.IfMatch, first ? '"a"' : '"b"')
-        return { Body: Readable.from(first ? [data.subarray(0, 2000), data.subarray(2000)] : []) }
+        assert.equal(input.IfMatch, undefined)
+        return { ETag: first ? '"a"' : 'b', Body: Readable.from(first ? [data.subarray(0, 2000), data.subarray(2000)] : []) }
       }
       case 'UploadPartCommand':
         assert.equal(input.UploadId, uploadId)
@@ -67,6 +68,25 @@ test('server ZIP64 preserves the selected root, nested duplicate basenames, empt
   assert.ok(!file.directory)
   assert.ok(data.equals(await file.getData(new Uint8ArrayWriter(), { checkSignature: true })))
   await reader.close()
+})
+
+test('a changed or missing response ETag aborts the ZIP even when the file size matches', async () => {
+  for (const ETag of ['"different"', undefined]) {
+    const body = Readable.from([Buffer.from('test')])
+    const calls: string[] = []
+    const client = { async send(command) {
+      const name = command.constructor.name
+      calls.push(name)
+      if (name === 'ListObjectsV2Command') return { Contents: [{ Key: source.key + 'a', Size: 4, ETag: '"expected"' }] }
+      if (name === 'GetObjectCommand') return { Body: body, ETag, ContentLength: 4 }
+      return { UploadId: 'upload' }
+    } } as unknown as S3Client
+    const progress = initial()
+    await assert.rejects(writeFolderZip(client, source, target, progress, new AbortController().signal, async () => {}), /file changed/)
+    assert.ok(body.destroyed)
+    assert.equal(progress.bytes, 0)
+    assert.equal(calls.at(-1), 'AbortMultipartUploadCommand')
+  }
 })
 
 test('unsafe paths, missing listing pages and oversized entries fail before any upload', async () => {

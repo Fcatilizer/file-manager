@@ -107,7 +107,9 @@ function multipartSink(s3: S3Client, target: ZipTarget, UploadId: string, abortS
 export async function writeFolderZip(s3: S3Client, source: FolderSource, target: ZipTarget,
   progress: ZipProgress, signal: AbortSignal, onUpload: (uploadId: string) => Promise<void>) {
   const { root, entries } = await listFolder(s3, source, progress, signal)
-  const { UploadId } = await s3.send(new CreateMultipartUploadCommand({ ...target, ContentType: 'application/zip' }), { abortSignal: signal })
+  const { UploadId } = await s3.send(new CreateMultipartUploadCommand({
+    ...target, ContentType: 'application/zip', CacheControl: 'private, no-store, no-transform',
+  }), { abortSignal: signal })
   if (!UploadId) throw new Error('Missing multipart upload ID')
   try {
     await onUpload(UploadId)
@@ -121,12 +123,18 @@ export async function writeFolderZip(s3: S3Client, source: FolderSource, target:
         continue
       }
       progress.current = entry.path
-      const { Body } = await s3.send(new GetObjectCommand({
-        Bucket: source.bucket, Key: entry.key, IfMatch: entry.etag,
+      // Some storage proxies strip If-Match from signed requests. Check the version
+      // of the response itself before letting the ZIP writer consume any bytes.
+      const { Body, ETag, ContentLength } = await s3.send(new GetObjectCommand({
+        Bucket: source.bucket, Key: entry.key,
       }), { abortSignal: signal })
       if (!(Body instanceof Readable)) throw new Error('Missing file stream')
       const before = progress.bytes
       try {
+        if ((entry.etag && ETag?.replace(/^"|"$/g, '') !== entry.etag.replace(/^"|"$/g, '')) ||
+            (ContentLength !== undefined && ContentLength !== entry.size)) {
+          throw new ZipError('A file changed during preparation. Try again.')
+        }
         const data = Readable.toWeb(Body, { strategy: { highWaterMark: 1 } }).pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             progress.bytes += chunk.byteLength

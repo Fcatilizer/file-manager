@@ -84,9 +84,10 @@ export default function FolderDownloadDialog(props: Props) {
           {progress !== undefined && <span>{formatSize(status.bytes)} of {formatSize(status.totalBytes)} · {status.files.toLocaleString()} of {status.totalFiles.toLocaleString()} files</span>}
           {status.current && <small title={status.current}>{status.current}</small>}
         </div>
-        <p className="dialog__message">You can close this tab. Open Download folder again to check progress or save the ZIP.</p>
+        <p className="dialog__message">{'base' in props && 'Everyone using this folder link shares one ZIP. '}You can close this tab. Open Download folder again to check progress or save the ZIP.</p>
       </>}
       {ready && <>
+        {status.error && <div className="dialog__error" role="alert">The latest refresh failed. The previous ZIP is still available. {status.error}</div>}
         <p className="dialog__message" role="status"><Icon name="check" size={14} /> ZIP ready · {formatSize(status.size!)} · {status.totalFiles.toLocaleString()} files</p>
         <p className="dialog__message">Requested {new Date(status.createdAt).toLocaleString()}. Resume interrupted transfers from your browser’s downloads until {new Date(status.expiresAt).toLocaleString()} while you have access.</p>
       </>}

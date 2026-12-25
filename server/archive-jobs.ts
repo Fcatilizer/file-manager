@@ -31,14 +31,28 @@ interface Job extends Source {
   state: 'queued' | 'preparing' | 'ready' | 'failed' | 'cancelled'
   progress: ZipProgress
   attempt?: string
+  objectKey?: string
   lease?: Date
   uploadId?: string
   size?: number
   error?: string
 }
 
-function logFailure(error: unknown) {
-  console.error('[vault] ZIP job:', (error as Error)?.name, (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode || '')
+function logFailure(error: unknown, stage?: string) {
+  console.error('[vault] ZIP job:', stage || '', (error as Error)?.name, (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode || '')
+}
+
+function failureMessage(error: unknown, stage: string) {
+  if (error instanceof ZipError) return error.message
+  switch ((error as Error)?.name) {
+    case 'SignatureDoesNotMatch': return 'Storage rejected the signed request while ' + stage + '. Retry ZIP.'
+    case 'AccessDenied': return 'Storage denied access while ' + stage + '. Ask the Vault administrator to check storage permissions.'
+    case 'NoSuchKey': return 'A file disappeared during preparation. Retry ZIP to include the latest files.'
+    case 'QuotaExceeded':
+    case 'StorageFull':
+    case 'XMinioStorageFull': return 'There is not enough storage space for this ZIP.'
+    default: return 'ZIP preparation stopped while ' + stage + '. Retry ZIP or check the WebUI logs.'
+  }
 }
 
 export class ArchiveJobs {
@@ -88,9 +102,14 @@ export class ArchiveJobs {
     return Bucket
   }
 
-  private async target(attempt: string) {
+  private async target(key: string) {
     this.storage ??= this.provision().catch(error => { this.storage = undefined; throw error })
-    return { Bucket: await this.storage, Key: attempt + '.zip' }
+    return { Bucket: await this.storage, Key: key }
+  }
+
+  private storedTarget(job: Job) {
+    // Jobs created before extensionless storage must still resume and be cleaned up.
+    return this.target(job.objectKey ?? job.attempt + '.zip')
   }
 
   async handle(req: Request, res: Response, source: Source) {
@@ -98,6 +117,7 @@ export class ArchiveJobs {
     if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) { res.sendStatus(405); return }
     if (['POST', 'DELETE'].includes(req.method) && req.get('X-Vault-Archive') !== '1') { res.sendStatus(403); return }
     await this.indexes()
+    // A public link is one cache scope regardless of visitor. Keep distinct grants isolated.
     const scope = JSON.stringify([source.userId, source.shareId, source.bucket, source.key, source.privateOwner])
     const now = new Date()
     const filter = { scope, expiresAt: { $gt: now } }
@@ -106,13 +126,19 @@ export class ArchiveJobs {
       if (typeof download !== 'string' || !['HEAD', 'GET'].includes(req.method)) { res.sendStatus(400); return }
       const ready = await this.jobs.findOne({ ...filter, _id: download, state: 'ready' })
       if (!ready?.attempt || !ready.size) { res.status(410).json({ error: 'ZIP unavailable. Prepare it again.' }); return }
-      await sendZip(this.s3, await this.target(ready.attempt), ready.size, source.key.split('/').at(-2)!, ready._id, req, res)
+      await sendZip(this.s3, await this.storedTarget(ready), ready.size, source.key.split('/').at(-2)!, ready._id, req, res)
       return
     }
     // Share visitors can use the same ZIP, but only the initiating browser may cancel it.
     const cookie = req.cookies?.vault_zip
     let creator = source.userId || (typeof cookie === 'string' && cookie.length === 36 ? cookie : undefined)
-    const latest = () => this.jobs.findOne(filter, { sort: { createdAt: -1 } })
+    const latest = async () => {
+      const newest = await this.jobs.findOne(filter, { sort: { createdAt: -1 } })
+      // A failed or cancelled refresh must not hide a still-downloadable snapshot.
+      if (newest?.state !== 'failed' && newest?.state !== 'cancelled') return newest
+      const ready = await this.jobs.findOne({ ...filter, state: 'ready' }, { sort: { createdAt: -1 } })
+      return ready ? { ...ready, error: newest.error } : newest
+    }
     let job = await latest()
     if (req.method === 'DELETE') {
       if (!job || job._id !== req.query.id || creator !== job.creator) { res.sendStatus(403); return }
@@ -169,7 +195,7 @@ export class ArchiveJobs {
 
   private async discard(job: Job) {
     if (!job.attempt) return
-    const target = await this.target(job.attempt)
+    const target = await this.storedTarget(job)
     if (job.uploadId) await abortUpload(this.s3, target, job.uploadId)
     await this.s3.send(new DeleteObjectCommand(target))
   }
@@ -210,7 +236,8 @@ export class ArchiveJobs {
         const previous = await this.jobs.findOneAndUpdate({
           expiresAt: { $gt: now }, $or: [{ state: 'queued' }, { state: 'preparing', lease: { $lte: now } }],
         }, {
-          $set: { state: 'preparing', attempt, lease: new Date(Date.now() + LEASE), progress: emptyProgress() },
+          // Keep the storage key extensionless. CDN handling of .zip can alter signed Range headers.
+          $set: { state: 'preparing', attempt, objectKey: attempt, lease: new Date(Date.now() + LEASE), progress: emptyProgress() },
           $unset: { uploadId: '' },
         }, { sort: { createdAt: 1 }, returnDocument: 'before' })
         if (!previous) break
@@ -236,25 +263,31 @@ export class ArchiveJobs {
       finally { checking = false }
     }
     const timer = setInterval(() => void heartbeat(), 2000)
+    let stage = 'opening temporary storage'
     try {
       await this.discard(previous)
       if (!await this.available(previous)) throw new ZipError('This folder is no longer available.')
       const target = await this.target(attempt)
+      stage = 'listing files and starting the ZIP upload'
       const size = await writeFolderZip(this.s3, previous, target, progress, controller.signal, async uploadId => {
+        stage = 'checking temporary ZIP capacity'
         const result = await this.jobs.updateOne(active(), { $set: { uploadId, progress: { ...progress } } })
         if (!result.matchedCount) throw new ZipError('Preparation cancelled.')
         await this.checkBudget(progress.totalBytes)
+        stage = 'writing the ZIP'
       })
+      stage = 'saving the finished ZIP'
       const expiresAt = new Date(Math.min(Date.now() + DAY, previous.shareExpiry?.getTime() ?? Infinity))
       const result = await this.jobs.updateOne(active(), {
         $set: { state: 'ready', size, progress, expiresAt }, $unset: { lease: '', activeScope: '', uploadId: '' },
       })
       if (!result.matchedCount) await this.s3.send(new DeleteObjectCommand(target))
     } catch (error) {
-      if (!controller.signal.aborted) logFailure(error)
-      const message = error instanceof ZipError ? error.message : 'Could not prepare the ZIP. Check storage space and permissions, then retry.'
+      if (stage === 'writing the ZIP' && progress.current) stage = 'archiving file ' + (progress.files + 1) + ' of ' + progress.totalFiles
+      if (!controller.signal.aborted) logFailure(error, stage)
+      const message = failureMessage(error, stage)
       await this.jobs.updateOne(claim, {
-        $set: { state: 'failed', error: message, expiresAt: new Date(Date.now() + 10 * 60_000) }, $unset: { lease: '', activeScope: '' },
+        $set: { state: 'failed', progress, error: message, expiresAt: new Date(Date.now() + 10 * 60_000) }, $unset: { lease: '', activeScope: '' },
       })
     } finally { clearInterval(timer) }
   }
