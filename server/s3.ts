@@ -22,6 +22,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { requireAdmin, type AuthedRequest } from './auth.ts'
 import bcrypt from 'bcryptjs'
 import { BucketProtection, BucketAccessError, bucketUser } from './bucket-protection.ts'
+import type { ArchiveJobs } from './archive-jobs.ts'
 import { PRIVATE_BUCKET_PREFIX, PRIVATE_URL_SECONDS, validateBucketPassword } from '../src/lib/bucketProtection.ts'
 import { validateBucketName } from '../src/lib/buckets.ts'
 import {
@@ -177,7 +178,7 @@ export function createS3Router(protection = new BucketProtection(), authenticate
   // Resolve one canonical bucket before any storage access, signing or upload
   // buffering. Body/query disagreements can never select a different bucket.
   router.use('/folders', express.json())
-  const filePaths = new Set(['/files', '/pins', '/upload-url', '/upload', '/download', '/raw', '/folders', '/metadata', '/scratchpad'])
+  const filePaths = new Set(['/files', '/pins', '/upload-url', '/upload', '/download', '/raw', '/folders', '/metadata', '/scratchpad', '/archive'])
   router.use((req, res, next) => {
     const routePath = req.path.toLowerCase().replace(/\/+$/, '')
     if (!filePaths.has(routePath)) { next(); return }
@@ -197,6 +198,15 @@ export function createS3Router(protection = new BucketProtection(), authenticate
     })
   })
 
+  router.all('/archive', wrap(async (req, res) => {
+    const archives: ArchiveJobs | undefined = req.app.locals.archives
+    if (!archives) { res.sendStatus(501); return }
+    const userId = bucketUser(req).id
+    await archives.handle(req, res, {
+      userId, bucket: res.locals.bucket, key: typeof req.query.key === 'string' ? req.query.key : '',
+      privateOwner: res.locals.privateBucket ? userId : undefined,
+    })
+  }))
   router.get('/scratchpad', wrap((req, res) => scratchpadRoute(s3, req, res)))
   router.put('/scratchpad', express.json({ limit: '128kb' }), wrap((req, res) => scratchpadRoute(s3, req, res)))
 

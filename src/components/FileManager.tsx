@@ -7,6 +7,7 @@ import { UploadControl } from '../lib/uploadControl'
 import { selectDroppedFiles, selectUploadFiles, type UploadSelection } from '../lib/uploadSelection'
 import ItemDetailsDialog from './ItemDetailsDialog'
 import ShareDialog from './ShareDialog'
+import FolderDownloadDialog from './FolderDownloadDialog'
 import CreateBucketDialog from './buckets/CreateBucketDialog'
 import BucketPasswordDialog from './buckets/BucketPasswordDialog'
 import AppearanceControls from './AppearanceControls'
@@ -114,6 +115,7 @@ export default function FileManager({ user, theme, onToggleTheme, preferences, o
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [detailsItem, setDetailsItem] = useState<FileItem | null>(null)
   const [shareItem, setShareItem] = useState<FileItem | null>(null)
+  const [downloadFolder, setDownloadFolder] = useState<FileItem | null>(null)
   const [scratchpadDirty, setScratchpadDirty] = useState(false)
   const [showUsers, setShowUsers] = useState(false)
   const [showDashboard, setShowDashboard] = useState(false)
@@ -195,6 +197,7 @@ export default function FileManager({ user, theme, onToggleTheme, preferences, o
     setActiveCategory(null)
     setPreviewIndex(null)
     setShareItem(null)
+    setDownloadFolder(null)
     setDetailsItem(null)
     setPendingDelete(null)
   }, [activeBucket, prefix, setActiveBucket, setPrefix])
@@ -1307,15 +1310,18 @@ export default function FileManager({ user, theme, onToggleTheme, preferences, o
                           )}
                         </button>
                       )}
-                      {!f.isFolder && (
-                        <button
-                          className="btn btn--icon"
-                          title="Download"
-                          onClick={(e) => { e.stopPropagation(); handleDownload(f.key, f.name) }}
-                        >
-                          <Icon name="download" size={14} />
-                        </button>
-                      )}
+                      <button
+                        className="btn btn--icon"
+                        title={f.isFolder ? 'Download folder' : 'Download'}
+                        aria-label={`Download ${f.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (f.isFolder) setDownloadFolder(f)
+                          else handleDownload(f.key, f.name)
+                        }}
+                      >
+                        <Icon name="download" size={14} />
+                      </button>
                       <button
                         className="btn btn--icon danger"
                         title="Delete"
@@ -1336,6 +1342,7 @@ export default function FileManager({ user, theme, onToggleTheme, preferences, o
       <Scratchpad key={user.id} bucket={activeBucket} locked={activeLocked} onSaved={loadFiles} onPendingChange={setScratchpadDirty} />
       {detailsItem && <ItemDetailsDialog key={detailsItem.key} bucket={activeBucket} bucketLabel={activeDetails?.label || activeBucket} item={detailsItem} onClose={() => setDetailsItem(null)} />}
       {shareItem && <ShareDialog bucket={activeBucket} item={shareItem} isPrivate={!!activeDetails?.isPrivate} onClose={() => setShareItem(null)} />}
+      {downloadFolder && <FolderDownloadDialog key={activeBucket + '/' + downloadFolder.key} bucket={activeBucket} folderKey={downloadFolder.key} name={downloadFolder.name} formatSize={formatSize} onClose={() => setDownloadFolder(null)} />}
 
       {uploading && <UploadProgressBar progress={uploadProgress}
         onPause={() => uploadControl.current?.pause()}

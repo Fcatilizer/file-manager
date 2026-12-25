@@ -263,7 +263,19 @@ npm run build
 npm start
 ```
 
+### Resumable folder downloads on Docker and Node.js
+
+Choose **Download folder → Prepare ZIP** in Vault or on a public folder share. You can close the tab and return to the same folder's download dialog to check progress. When ready, select **Download ZIP**. Use your browser's download manager to resume interrupted transfers while you still have access. Unlock a private bucket again if its grant expires.
+
+The persistent WebUI runs one ZIP job at a time per process. The normal build and `npm start` include the worker. It uses the existing MongoDB connection for job state and the existing S3-compatible storage credentials to create a hidden `vault-private-zip-…` bucket on first use. Storage must allow bucket creation, object reads and deletes, and multipart uploads including aborts. No additional service, volume, or environment variable is required.
+
+- ZIP64 stores files without recompression and preserves the selected folder, nested paths and empty folder markers. Allow roughly the source size in free storage per ZIP. Limits are 128 GiB and 100,000 entries per ZIP, eight queued or running jobs, and a 256 GiB temporary storage budget.
+- A ready ZIP is a snapshot. **Prepare fresh ZIP** includes later changes and keeps previous downloads resumable. Up to three ready snapshots are retained per user or share for each folder. They expire after 24 hours or when a share expires or is revoked, whichever comes first. Revoke the share to cut off access to previously archived files.
+- The server cleans expired objects automatically. After a restart, unfinished preparation starts over when the previous worker's lease expires (up to 90 seconds). Ready ZIPs keep their download URLs. The reverse proxy must pass through byte ranges and stream large responses.
+
 ### Option C: Vercel Serverless Function
+
+Public shares use the browser ZIP and separate-file options on serverless deployments.
 
 Vault includes built-in Vercel configuration (`vercel.json` and the `server/vercel.ts` adapter):
 

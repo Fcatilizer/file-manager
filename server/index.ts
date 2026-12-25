@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import type { Request, Response, NextFunction } from 'express'
 import { app } from './app.ts'
-import { connectDB, seedAdmin } from './db.ts'
+import { connectDB, getDatabase, seedAdmin } from './db.ts'
+import { ArchiveJobs } from './archive-jobs.ts'
+import { createStorageClient } from './s3.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const isProd = process.env.NODE_ENV === 'production'
@@ -15,6 +17,9 @@ const HOST = process.env.HOST || '0.0.0.0'
 async function start(): Promise<void> {
   await connectDB()
   await seedAdmin()
+  const archives = new ArchiveJobs(getDatabase(), createStorageClient())
+  app.locals.archives = archives
+  archives.start()
 
   const server = http.createServer(app)
 

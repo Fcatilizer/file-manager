@@ -48,6 +48,29 @@ async function create(extra:Record<string,unknown>={}) { const res=await request
 beforeEach(()=>{records.clear();buckets.buckets.clear();calls.length=0;contentType='image/jpeg';storageFailure=undefined})
 after(async()=>{stub.mock.restore();await new Promise<void>(resolve=>server.close(()=>resolve()))})
 
+test('ZIP preparation and resume require a live folder share and cannot switch buckets or escape the prefix', async t => {
+  const folder = await create({ key: 'photos/', folder: true })
+  const file = await create()
+  app.locals.archives = {
+    async handle(_req, res, source) { res.json(source) },
+    async revoke() {},
+  }
+  t.after(() => { delete app.locals.archives })
+  const path = folder.path + '/archive'
+  const result = await request(path + '?key=photos/nested/&bucket=other', 'POST')
+  assert.equal(result.status, 200)
+  const data = await result.json()
+  assert.equal(data.bucket, 'shared')
+  assert.equal(data.key, 'photos/nested/')
+  assert.equal(data.shareId, folder.id)
+  assert.equal((await request(file.path + '/archive', 'POST')).status, 400)
+  for (const key of ['photos/../secrets/', 'photos2/']) {
+    assert.equal((await request(path + '?key=' + key + '&download=id')).status, 404)
+  }
+  await request('/api/shares/' + folder.id, 'DELETE')
+  assert.equal((await request(path + '?download=id')).status, 404)
+})
+
 test('creates opaque random links, stores no plaintext tokens, and opens without login',async()=>{
  const a=await create(),b=await create()
  assert.match(a.path,/^\/api\/public\/[A-Za-z0-9_-]{43}$/);assert.notEqual(a.path,b.path)

@@ -57,6 +57,8 @@ test('all object routes refuse locked owners, other users and admins before stor
   for (const user of ['owner', 'other', 'admin']) {
     for (const [route, method, body] of [
       [`/files?bucket=${name}`, 'GET', undefined],
+      [`/archive?bucket=${name}&key=private/`, 'POST', undefined],
+      [`/archive?bucket=${name}&key=private/&download=id`, 'GET', undefined],
       [`/metadata?bucket=${name}&key=a`, 'GET', undefined],
       [`/scratchpad?bucket=${name}`, 'GET', undefined],
       [`/scratchpad?bucket=${name}`, 'PUT', { content: 'notes', etag: null }],

@@ -9,6 +9,7 @@ import { previewScriptHash, renderPublicError, renderPublicSharePreview, type Sh
 import { BucketProtection, BucketAccessError, bucketUser } from './bucket-protection.ts'
 import { PRIVATE_BUCKET_PREFIX } from '../src/lib/bucketProtection.ts'
 import { normalizeAvatar } from '../src/lib/avatars.ts'
+import type { ArchiveJobs } from './archive-jobs.ts'
 
 export interface ShareRecord {
   _id: string
@@ -113,6 +114,8 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
   }))
   management.delete('/:id', asyncRoute(async (req, res) => {
     await store.revoke(String(req.params.id), bucketUser(req).id)
+    const archives: ArchiveJobs | undefined = req.app.locals.archives
+    await archives?.revoke(String(req.params.id), bucketUser(req).id)
     res.json({ success: true })
   }))
 
@@ -121,7 +124,7 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Robots-Tag': 'noindex, nofollow', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src https: http:; media-src https: http:; frame-src https: http:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" })
     next()
   })
-  publicRouter.get('/:token', asyncRoute(async (req, res) => {
+  async function resolveShare(req: Request) {
     const token = String(req.params.token)
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new BucketAccessError(404, 'Share unavailable or expired')
     const share = await store.findToken(hash(token))
@@ -130,8 +133,23 @@ export function createShareRouters(s3: S3Client, protection = new BucketProtecti
     // not: public access was explicitly granted independently of the login grant.
     const owner = await protection.store.find(share.bucket)
     if ((share.privateOwner && (!owner || owner.state !== 'active' || owner.ownerId !== share.privateOwner)) || (!share.privateOwner && (owner || share.bucket.startsWith(PRIVATE_BUCKET_PREFIX)))) throw new BucketAccessError(404, 'Share unavailable or expired')
-    let requested = req.query.key === undefined ? share.key : req.query.key
+    const requested = req.query.key === undefined ? share.key : req.query.key
     if (typeof requested !== 'string' || !safeKey(requested) || (share.folder ? !requested.startsWith(share.key) : requested !== share.key)) throw new BucketAccessError(404, 'Item not shared')
+    return { share, requested, token }
+  }
+  publicRouter.all('/:token/archive', asyncRoute(async (req, res) => {
+    const { share, requested } = await resolveShare(req)
+    if (!share.folder || !requested.endsWith('/')) throw new BucketAccessError(400, 'Choose a folder')
+    const archives: ArchiveJobs | undefined = req.app.locals.archives
+    if (!archives) { res.sendStatus(501); return }
+    await archives.handle(req, res, {
+      bucket: share.bucket, key: requested, shareId: share._id, shareExpiry: share.expiresAt,
+      privateOwner: share.privateOwner, shareOwner: share.ownerId,
+    })
+  }))
+  publicRouter.get('/:token', asyncRoute(async (req, res) => {
+    const { share, token, requested: key } = await resolveShare(req)
+    let requested = key
     if (req.query.download === '1') {
       if (requested.endsWith('/')) throw new BucketAccessError(400, 'Choose a file to download')
       const ttl = share.expiresAt ? Math.min(60, Math.floor((share.expiresAt.getTime() - Date.now()) / 1000)) : 60

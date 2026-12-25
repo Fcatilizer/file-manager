@@ -899,20 +899,6 @@ var publicShareStyle = `
   margin-top:20px}
 }:where(.public-share) .row:hover {background:color-mix(in srgb,var(--accent) 4%,white)}:where(.public-share) .action {display:flex;justify-content:flex-end;gap:6px}:where(.public-share) .icon-button {display:inline-flex;align-items:center;justify-content:center;width:30px;height:32px;border-radius:6px;color:var(--accent)}:where(.public-share) .icon-button:hover {background:color-mix(in srgb,var(--accent) 10%,white)}:where(.public-share) a:focus-visible {outline:2px solid var(--accent);outline-offset:2px}:where(.public-share) .public-error {max-width:520px;margin:90px auto;background:white;border:1px solid #e0e4eb;border-radius:16px;text-align:center;padding:44px 28px}:where(.public-share) .public-error>svg {color:var(--accent);margin-bottom:24px}:where(.public-share) .public-error p {color:#768197;line-height:1.7;margin:18px 0 28px}:where(.public-share) .public-button {display:inline-flex;padding:11px 18px;background:var(--accent);color:white;border-radius:8px;margin-top:12px}:where(.public-share) .empty p {line-height:1.6;margin-top:12px}@media(max-width:640px) {:where(.public-share) .public-error {margin:40px auto;padding:32px 20px}:where(.public-share) .row {gap:6px}}:where(.public-share) .public-text-button {border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-align:left}:where(.public-share) .icon-button {border:0;background:none;cursor:pointer}:where(.public-share) nav .public-text-button,:where(.public-share) .footer .public-text-button {color:var(--accent)}:where(.public-share) .public-text-button:focus-visible,:where(.public-share) .icon-button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 :where(.public-share) nav .folder-download-button {margin-left:auto;display:inline-flex;align-items:center;gap:7px;border:1px solid #e0e4eb;background:#fff;border-radius:8px;padding:7px 12px;color:var(--accent);font:inherit;font-size:12px;font-weight:550;cursor:pointer}:where(.public-share) nav .folder-download-button:hover:not(:disabled) {background:color-mix(in srgb,var(--accent) 6%,white)}:where(.public-share) nav .folder-download-button:disabled {opacity:.55;cursor:default}:where(.public-share) nav .folder-download-button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
-.folder-download .dialog__title {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.folder-download .dialog__message svg {color:var(--success);vertical-align:-2px}
-.folder-download__options {display:grid;gap:10px;margin-top:10px}
-.folder-download__option {display:flex;gap:12px;align-items:flex-start;text-align:left;width:100%;padding:13px 14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-1);color:var(--text-1);font:inherit;cursor:pointer}
-.folder-download__option svg {color:var(--accent);margin-top:1px}
-.folder-download__option span {display:grid;gap:4px;min-width:0}
-.folder-download__option strong {font-size:13px;font-weight:600}
-.folder-download__option small {font-size:12px;line-height:1.5;color:var(--text-2)}
-.folder-download__option:hover:not(:disabled) {border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,var(--bg-1))}
-.folder-download__option:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
-.folder-download__option:disabled {opacity:.55;cursor:not-allowed}
-.folder-download__progress {display:grid;gap:6px;margin-top:8px;font-size:12px;color:var(--text-2)}
-.folder-download__progress progress {width:100%;height:6px;accent-color:var(--accent)}
-.folder-download__progress small {color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 `;
 
@@ -2131,6 +2117,8 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
   }));
   management.delete("/:id", asyncRoute(async (req, res) => {
     await store.revoke(String(req.params.id), bucketUser(req).id);
+    const archives = req.app.locals.archives;
+    await archives?.revoke(String(req.params.id), bucketUser(req).id);
     res.json({ success: true });
   }));
   const publicRouter = express3.Router();
@@ -2138,15 +2126,37 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https: http:; media-src https: http:; frame-src https: http:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
     next();
   });
-  publicRouter.get("/:token", asyncRoute(async (req, res) => {
+  async function resolveShare(req) {
     const token = String(req.params.token);
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new BucketAccessError(404, "Share unavailable or expired");
     const share = await store.findToken(hash(token));
     if (!share || share.revoked || share.expiresAt && share.expiresAt.getTime() <= Date.now()) throw new BucketAccessError(404, "Share unavailable or expired");
     const owner = await protection.store.find(share.bucket);
     if (share.privateOwner && (!owner || owner.state !== "active" || owner.ownerId !== share.privateOwner) || !share.privateOwner && (owner || share.bucket.startsWith(PRIVATE_BUCKET_PREFIX))) throw new BucketAccessError(404, "Share unavailable or expired");
-    let requested = req.query.key === void 0 ? share.key : req.query.key;
+    const requested = req.query.key === void 0 ? share.key : req.query.key;
     if (typeof requested !== "string" || !safeKey(requested) || (share.folder ? !requested.startsWith(share.key) : requested !== share.key)) throw new BucketAccessError(404, "Item not shared");
+    return { share, requested, token };
+  }
+  publicRouter.all("/:token/archive", asyncRoute(async (req, res) => {
+    const { share, requested } = await resolveShare(req);
+    if (!share.folder || !requested.endsWith("/")) throw new BucketAccessError(400, "Choose a folder");
+    const archives = req.app.locals.archives;
+    if (!archives) {
+      res.sendStatus(501);
+      return;
+    }
+    await archives.handle(req, res, {
+      bucket: share.bucket,
+      key: requested,
+      shareId: share._id,
+      shareExpiry: share.expiresAt,
+      privateOwner: share.privateOwner,
+      shareOwner: share.ownerId
+    });
+  }));
+  publicRouter.get("/:token", asyncRoute(async (req, res) => {
+    const { share, token, requested: key2 } = await resolveShare(req);
+    let requested = key2;
     if (req.query.download === "1") {
       if (requested.endsWith("/")) throw new BucketAccessError(400, "Choose a file to download");
       const ttl = share.expiresAt ? Math.min(60, Math.floor((share.expiresAt.getTime() - Date.now()) / 1e3)) : 60;
@@ -2165,12 +2175,12 @@ function createShareRouters(s3, protection = new BucketProtection(), store = mon
       do {
         const page = await s3.send(new ListObjectsV2Command({ Bucket: share.bucket, Prefix: requested, MaxKeys: 1e3, ContinuationToken: cursor }));
         for (const object of page.Contents || []) {
-          const key2 = object.Key;
-          if (!key2 || key2 === requested || !key2.startsWith(requested) || !safeKey(key2)) continue;
-          const path = key2.slice(requested.length).split("/").filter(Boolean).join("/");
+          const key3 = object.Key;
+          if (!key3 || key3 === requested || !key3.startsWith(requested) || !safeKey(key3)) continue;
+          const path = key3.slice(requested.length).split("/").filter(Boolean).join("/");
           if (!path) continue;
-          if (key2.endsWith("/")) folders.push(path + "/");
-          else files.push({ path, key: key2, size: object.Size || 0, modified: object.LastModified?.toISOString() || "" });
+          if (key3.endsWith("/")) folders.push(path + "/");
+          else files.push({ path, key: key3, size: object.Size || 0, modified: object.LastModified?.toISOString() || "" });
         }
         if (files.length + folders.length > MAX_FOLDER_DOWNLOAD_ENTRIES) throw new BucketAccessError(413, `Folders with more than ${MAX_FOLDER_DOWNLOAD_ENTRIES.toLocaleString("en-US")} items cannot be downloaded at once`);
         cursor = page.IsTruncated ? page.NextContinuationToken : void 0;
@@ -2654,7 +2664,7 @@ function createS3Router(protection = new BucketProtection(), authenticate = (_re
     res.json({ success: true });
   }));
   router.use("/folders", express5.json());
-  const filePaths = /* @__PURE__ */ new Set(["/files", "/pins", "/upload-url", "/upload", "/download", "/raw", "/folders", "/metadata", "/scratchpad"]);
+  const filePaths = /* @__PURE__ */ new Set(["/files", "/pins", "/upload-url", "/upload", "/download", "/raw", "/folders", "/metadata", "/scratchpad", "/archive"]);
   router.use((req, res, next) => {
     const routePath = req.path.toLowerCase().replace(/\/+$/, "");
     if (!filePaths.has(routePath)) {
@@ -2681,6 +2691,20 @@ function createS3Router(protection = new BucketProtection(), authenticate = (_re
       })().catch(next);
     });
   });
+  router.all("/archive", wrap(async (req, res) => {
+    const archives = req.app.locals.archives;
+    if (!archives) {
+      res.sendStatus(501);
+      return;
+    }
+    const userId = bucketUser(req).id;
+    await archives.handle(req, res, {
+      userId,
+      bucket: res.locals.bucket,
+      key: typeof req.query.key === "string" ? req.query.key : "",
+      privateOwner: res.locals.privateBucket ? userId : void 0
+    });
+  }));
   router.get("/scratchpad", wrap((req, res) => scratchpadRoute(s3, req, res)));
   router.put("/scratchpad", express5.json({ limit: "128kb" }), wrap((req, res) => scratchpadRoute(s3, req, res)));
   router.get("/metadata", wrap(async (req, res) => {
