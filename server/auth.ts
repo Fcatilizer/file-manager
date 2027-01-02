@@ -78,11 +78,11 @@ function getTtl(): string {
   return process.env.SESSION_TTL || '7d'
 }
 
-function cookieOptions() {
+function cookieOptions(req: Request) {
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: req.secure,
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   }
@@ -121,7 +121,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       res.status(401).json({ error: 'Unauthorized' })
       return
     }
-    ;(req as AuthedRequest).user = user
+    ; (req as AuthedRequest).user = user
     next()
   } catch {
     res.status(401).json({ error: 'Unauthorized' })
@@ -177,7 +177,7 @@ authRouter.post('/setup', setupRateLimiter, async (req: Request, res: Response) 
 
   const user = await createUser(email, password, 'admin')
   const token = signToken(String(user._id), user.email)
-  res.cookie(SESSION_COOKIE, token, cookieOptions())
+  res.cookie(SESSION_COOKIE, token, cookieOptions(req))
   res.status(201).json({ user: toPublicUser(user) })
 })
 
@@ -198,7 +198,7 @@ authRouter.post('/login', authRateLimiter, async (req: Request, res: Response) =
   }
 
   const token = signToken(String(user._id), user.email)
-  res.cookie(SESSION_COOKIE, token, cookieOptions())
+  res.cookie(SESSION_COOKIE, token, cookieOptions(req))
   res.json({ user: toPublicUser(user) })
 })
 
@@ -207,7 +207,14 @@ authRouter.post('/logout', async (req: Request, res: Response) => {
   const session = req.cookies?.[SESSION_COOKIE]
   try {
     if (typeof session === 'string') await mongoBucketStore.deleteSession(createHash('sha256').update(session).digest('hex'))
-  } finally { res.clearCookie(SESSION_COOKIE, { path: '/' }) }
+  } finally {
+    res.clearCookie(SESSION_COOKIE, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: req.secure,
+      path: '/',
+    })
+  }
   res.json({ success: true })
 })
 

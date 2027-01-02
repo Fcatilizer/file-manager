@@ -158,3 +158,31 @@ test('setup attempts do not exhaust the login allowance', async () => {
   }
   assert.equal((await login(ip, 'correct-password-123')).status, 200)
 })
+
+test('session cookie sets Secure only for HTTPS requests even when NODE_ENV=production', async () => {
+  const prevEnv = process.env.NODE_ENV
+  process.env.NODE_ENV = 'production'
+  try {
+    const httpRes = await fetch(`${base}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.25' },
+      body: JSON.stringify({ email: userDoc.email, password: 'correct-password-123' }),
+    })
+    assert.equal(httpRes.status, 200)
+    const httpCookie = httpRes.headers.get('set-cookie') || ''
+    assert.ok(httpCookie.includes('vault_session='))
+    assert.equal(/;\s*Secure\b/i.test(httpCookie), false)
+
+    const httpsRes = await fetch(`${base}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.26', 'X-Forwarded-Proto': 'https' },
+      body: JSON.stringify({ email: userDoc.email, password: 'correct-password-123' }),
+    })
+    assert.equal(httpsRes.status, 200)
+    const httpsCookie = httpsRes.headers.get('set-cookie') || ''
+    assert.ok(httpsCookie.includes('vault_session='))
+    assert.equal(/;\s*Secure\b/i.test(httpsCookie), true)
+  } finally {
+    process.env.NODE_ENV = prevEnv
+  }
+})
