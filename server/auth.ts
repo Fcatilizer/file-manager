@@ -121,7 +121,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       res.status(401).json({ error: 'Unauthorized' })
       return
     }
-    ; (req as AuthedRequest).user = user
+    ;(req as AuthedRequest).user = user
     next()
   } catch {
     res.status(401).json({ error: 'Unauthorized' })
